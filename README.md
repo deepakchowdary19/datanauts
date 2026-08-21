@@ -5,4 +5,4 @@ Primary repository for our group project
 
  - Deepak Narne
  - Shruti andhale
- - lee zhang
+ - lea zhang
