@@ -1,0 +1,7 @@
+{
+  "name": "blood-bank-api",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev": "node --watch src/server.js", "start": "node src/server.js"},
+  "dependencies": {"cors": "^2.8.5", "dotenv": "^16.4.7", "express": "^5.1.0", "pg": "^8.13.1"}
+}
