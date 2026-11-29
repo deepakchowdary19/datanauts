@@ -1,27 +1,35 @@
 # UI and Database Test Cases
 
-Run the stack with `docker compose up --build`, then open http://localhost:5173.
+Run the stack with `docker compose up --build`. Open the management dashboard at
+http://localhost:5173 and the request form at http://localhost:5173/user.
 
-| ID | UI action | Expected result |
+| ID | Action | Expected result |
 |---|---|---|
-| TC-01 | Click **Refresh data** | Dashboard counts and tables load from PostgreSQL through the API. |
-| TC-02 | Run **Compatibility check** with O- donor and AB+ recipient | Result is compatible. |
-| TC-03 | Run **Compatibility check** with A+ donor and B+ recipient | Result is incompatible. |
-| TC-04 | Click **Expire old units** | API calls `expire_blood_units()` and reports the number updated. |
-| TC-05 | Click **Fulfill request 1** | Compatible available units are selected transactionally and the request status changes. |
-| TC-06 | Submit a new request with quantity 0 | API rejects the request with HTTP 400. |
-| TC-07 | Submit a request for an unknown patient | Foreign-key validation returns an error. |
-| TC-08 | Fulfill the same request from two API clients | Row locks prevent the same blood unit from being assigned twice. |
-| TC-09 | Stop the database container | UI displays a connection error instead of crashing. |
-| TC-10 | Restart the database container | The named volume preserves the data. |
+| TC-01 | Submit a blood request from the user page | It appears in the management blood requests with pending status. |
+| TC-02 | Submit a donation request from the user page | It appears in the management donation requests with pending status. |
+| TC-03 | Fulfill a pending request from management | The request becomes done and the associated records are saved. |
+| TC-04 | Cancel a pending request from management | The request becomes cancelled and any eligible reserved unit is released. |
+| TC-05 | Refresh the user page after management action | The updated request status is visible in the same browser. |
+| TC-06 | Attempt two simultaneous completions | Only one completion succeeds. |
 
-## Concurrency demonstration
+## User portal management scenarios
 
-Use two terminals:
+The management dashboard lists blood and donation requests made through `/user`.
+The PostgreSQL functions in `database/10_management.sql` perform the actions and
+lock the records they change.
 
-```bash
-docker compose exec db psql -U postgres -d blood_bank
-```
+| Scenario | Expected result |
+|---|---|
+| Complete an inventory request | Request becomes `DONE`, unit becomes `USED`, and one transfusion is recorded. |
+| Complete a donor-backed blood request before collection | Rejected; the request remains pending. |
+| Complete a screened donor offer | Donation and unit are created; the unit is reserved if a recipient already requested it. |
+| Cancel a blood request | Request becomes `CANCELLED` and its eligible reserved unit is released. |
+| Cancel a donor offer | Donation becomes `CANCELLED`; an associated blood request stays pending and needs attention. |
+| Replace a missing or expired unit | Only an available, unexpired, compatible unit at the same hospital can be reserved. |
+| Repeat or race a completion | Only one transaction succeeds; no duplicate transfusion or unit is recorded. |
+| Force a failure during completion | The transaction rolls back all related records and status changes. |
 
-In both sessions run the transaction in `database/06_transactions.sql`, selecting the same available unit. The first session obtains the row lock. `SKIP LOCKED` causes the second fulfillment attempt to skip rows already being processed.
-
+Run `tests/management_scenarios.sql` against a disposable database containing the
+project migrations. It rolls its fixtures back. `tests/management_concurrency.mjs`
+tests simultaneous completion against a disposable database; set
+`MANAGEMENT_TEST_DATABASE_URL` and install the API dependencies first.

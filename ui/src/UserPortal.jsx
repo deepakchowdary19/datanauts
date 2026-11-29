@@ -1,0 +1,114 @@
+import React, { useEffect, useState } from 'react';
+import './user.css';
+
+const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+const groups = ['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'];
+const tokenKey = 'blood-portal-client-token';
+function getClientToken() {
+  let token = localStorage.getItem(tokenKey);
+  if (!token) { token = crypto.randomUUID(); localStorage.setItem(tokenKey, token); }
+  return token;
+}
+function localDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+async function api(path, options) {
+  const response = await fetch(`${API}${path}`, { ...options, headers: { ...options?.headers, 'X-Client-Token': getClientToken() } });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+const post = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+export default function UserPortal() {
+  const [hospitals, setHospitals] = useState([]);
+  const [myRequests, setMyRequests] = useState(null);
+  const [group, setGroup] = useState('A+');
+  const [locationMode, setLocationMode] = useState('current');
+  const [location, setLocation] = useState('');
+  const [results, setResults] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [requester, setRequester] = useState({ name: '', phone: '' });
+  const [donor, setDonor] = useState({ name: '', phone: '', bloodGroup: 'O-', hospitalId: '' });
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function loadRequests() {
+    try { setMyRequests(await api('/user/my-requests')); }
+    catch (e) { setError(`Could not load your requests: ${e.message}`); }
+  }
+  useEffect(() => {
+    api('/user/hospitals').then(setHospitals).catch(e => setError(e.message));
+    loadRequests();
+  }, []);
+
+  async function search(event) {
+    event?.preventDefault(); setError(''); setMessage(''); setSelected(null); setResults(null); setBusy(true);
+    try {
+      let params;
+      if (locationMode === 'manual') {
+        if (!location.trim()) throw new Error('Enter a city or hospital.');
+        params = new URLSearchParams({ bloodGroup: group, location: location.trim() });
+      } else {
+        if (!navigator.geolocation) throw new Error('Location is unavailable. Choose a manual location.');
+        const pos = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000 }));
+        params = new URLSearchParams({ bloodGroup: group, lat: pos.coords.latitude, lon: pos.coords.longitude });
+      }
+      setResults(await api(`/user/availability?${params}`));
+    } catch (e) { setError(e.message || 'Could not get your location. Choose a manual location.'); }
+    finally { setBusy(false); }
+  }
+
+  async function requestBlood(event) {
+    event.preventDefault(); setError(''); setMessage(''); setBusy(true);
+    try {
+      const data = await api('/user/blood-requests', post({ ...requester, bloodGroup: group, sourceType: selected.source_type, sourceId: Number(selected.source_id) }));
+      setResults(rows => rows.filter(row => !(row.source_type === selected.source_type && row.source_id === selected.source_id)));
+      setSelected(null); setMessage(`Blood request #${data.requestId} is pending. Your selected option is reserved.`);
+      await loadRequests();
+    } catch (e) { setError(e.message); if (e.message.includes('no longer available')) { setResults(rows => rows.filter(row => !(row.source_type === selected.source_type && row.source_id === selected.source_id))); setSelected(null); } }
+    finally { setBusy(false); }
+  }
+
+  async function donate(event) {
+    event.preventDefault(); setError(''); setMessage(''); setBusy(true);
+    try {
+      const data = await api('/user/donation-requests', post({ ...donor, hospitalId: Number(donor.hospitalId) }));
+      setDonor({ name: '', phone: '', bloodGroup: 'O-', hospitalId: '' });
+      setMessage(`Donation request #${data.donation_request_id} is pending at your chosen hospital.`);
+      await loadRequests();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  return <main className="user-portal">
+    <header className="user-header"><div><p className="eyebrow">BLOOD DONATION & INVENTORY</p><h1>Find or donate blood</h1><p className="muted">Search nearby options or offer a donation at a hospital.</p></div><a className="management-link" href="/">Management view</a></header>
+    {error && <div className="error" role="alert">{error}</div>}{message && <div className="notice" role="status">{message}</div>}
+    <div className="portal-layout">
+      <section className="card search-card"><p className="portal-kicker">FIND BLOOD</p><h2>Check blood availability</h2><p className="muted">Search inventory and pending donor offers near you.</p>
+        <form onSubmit={search} className="portal-form">
+          <label>Recipient blood group<select value={group} onChange={e => { setGroup(e.target.value); setResults(null); setSelected(null); }}>{groups.map(g => <option key={g}>{g}</option>)}</select></label>
+          <label>Location<select value={locationMode} onChange={e => { setLocationMode(e.target.value); setResults(null); setSelected(null); }}><option value="current">Current location</option><option value="manual">Enter location manually</option></select></label>
+          {locationMode === 'manual' && <label>City or hospital<input value={location} onChange={e => setLocation(e.target.value)} placeholder="e.g. San Jose" required /><small>Use a city or hospital from the sample data.</small></label>}
+          <button disabled={busy}>{busy ? 'Please wait…' : 'Search availability'}</button>
+        </form>
+        {results && <div className="result-section"><h3>Nearby options <span>{results.length}</span></h3>{!results.length && <p className="muted">No matching options found. Try again later.</p>}
+          {results.map(row => <article className="result" key={`${row.source_type}-${row.source_id}`}><div><strong>{row.hospital_name}</strong><p>{row.city}, {row.state} · {Number(row.distance_km).toFixed(1)} km away</p><span className="result-type">{row.source_type === 'inventory' ? 'Available inventory' : 'Pending donor offer'} · {row.blood_group}</span></div><button type="button" disabled={busy} onClick={() => { setSelected(row); setError(''); setMessage(''); }}>Request blood</button></article>)}
+        </div>}
+        {selected && <form onSubmit={requestBlood} className="portal-form request-form"><h3>Request at {selected.hospital_name}</h3><p className="muted">One {selected.source_type === 'inventory' ? 'unit' : 'pending donor offer'} will be reserved for this request.</p><label>Your name<input value={requester.name} onChange={e => setRequester({ ...requester, name: e.target.value })} required /></label><label>Phone number<input type="tel" value={requester.phone} onChange={e => setRequester({ ...requester, phone: e.target.value })} required /></label><div className="portal-actions"><button disabled={busy}>Submit request</button><button type="button" className="secondary" onClick={() => setSelected(null)}>Cancel</button></div></form>}
+      </section>
+      <section className="card donate-card"><p className="portal-kicker">GIVE BLOOD</p><h2>Donate blood</h2><p className="muted">Choose where you would like to donate. Your request will be pending for management.</p><form onSubmit={donate} className="portal-form"><label>Your name<input value={donor.name} onChange={e => setDonor({ ...donor, name: e.target.value })} required /></label><label>Phone number<input type="tel" value={donor.phone} onChange={e => setDonor({ ...donor, phone: e.target.value })} required /></label><label>Your blood group<select value={donor.bloodGroup} onChange={e => setDonor({ ...donor, bloodGroup: e.target.value })}>{groups.map(g => <option key={g}>{g}</option>)}</select></label><label>Hospital<select value={donor.hospitalId} onChange={e => setDonor({ ...donor, hospitalId: e.target.value })} required><option value="">Select a hospital</option>{hospitals.map(h => <option key={h.hospital_id} value={h.hospital_id}>{h.hospital_name} · {h.city}</option>)}</select></label><button disabled={busy}>Submit donation request</button></form></section>
+    </div>
+    <section className="card my-requests" aria-labelledby="my-requests-title">
+      <div className="my-requests-heading"><div><p className="portal-kicker">YOUR ACTIVITY</p><h2 id="my-requests-title">My requests</h2><p className="muted">Your blood and donation requests on this browser.</p></div><button type="button" className="secondary" onClick={loadRequests}>Refresh requests</button></div>
+      {myRequests === null ? <p className="muted">Loading requests…</p> : myRequests.length === 0 ? <p className="muted">You haven't made any requests yet.</p> : <div className="request-list">{myRequests.map(request => <article className="my-request" key={`${request.request_type}-${request.request_id}`}>
+        <div className="my-request-top"><div><strong>{request.request_type === 'blood' ? 'Blood request' : 'Donation request'} #{request.request_id}</strong><p className="request-meta">{request.blood_group} {request.source_type ? `· ${request.source_type === 'inventory' ? 'Inventory' : 'Pending donor offer'}` : ''}</p></div><span className={`request-status status-${request.status.toLowerCase()}`}>{request.status}</span></div>
+        <p className="request-location"><strong>{request.hospital_name}</strong><br />{request.address}, {request.city}, {request.state}</p>
+        {request.status === 'PENDING' && <p className="visit-message">{request.attention ? `${request.attention} Please contact the hospital.` : request.visit_date === localDate() ? 'Please visit this location today.' : `Visit was requested for ${request.visit_date}. Please contact the hospital to reschedule.`}</p>}
+      </article>)}</div>}
+    </section>
+  </main>;
+}
