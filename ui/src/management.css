@@ -1,0 +1,24 @@
+.management-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.management-heading h2 { font-size: 22px; margin: 5px 0; }
+.management-heading p { margin: 0 0 10px; }
+.management-heading a { color: #385d50; font-weight: 700; }
+.management-kicker { color: #cd4d3b; font-size: 12px; font-weight: 800; letter-spacing: 1.3px; }
+.management-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 20px; }
+.management-columns h3 { font-size: 16px; }
+.management-item { background: #f6f9f7; border: 1px solid #e3ece7; border-radius: 10px; padding: 15px; margin-bottom: 12px; }
+.management-item p { color: #52635d; font-size: 14px; line-height: 1.5; }
+.management-item-title { display: flex; justify-content: space-between; gap: 10px; }
+.management-status { font-size: 11px; border-radius: 20px; background: #fff0d2; color: #8a5a00; padding: 4px 9px; font-weight: 800; }
+.management-status.done { background: #e5f2e9; color: #317044; }
+.management-status.cancelled { background: #e9efec; color: #52635d; }
+.management-item .management-attention { color: #9a6500; font-weight: 700; }
+.management-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.management-actions button { font-size: 12px; padding: 9px 12px; }
+.management-secondary { background: #e2ebe6; color: #385d50; }
+.management-secondary:hover { background: #cdded5; }
+.management-form { display: grid; gap: 10px; margin-top: 14px; padding: 12px; background: white; border-radius: 8px; }
+.management-form label { display: grid; gap: 5px; font-size: 13px; font-weight: 700; color: #52635d; }
+.management-form input:not([type=checkbox]), .management-form select { width: 100%; border: 1px solid #ccd9d3; border-radius: 7px; padding: 9px; background: white; font: inherit; }
+.management-form .screening { display: flex; align-items: center; }
+.management-form small { font-weight: 400; }
+@media(max-width: 800px) { .management-columns { grid-template-columns: 1fr; } .management-heading { align-items: flex-start; flex-direction: column; } }
