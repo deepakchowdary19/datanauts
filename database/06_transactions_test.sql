@@ -5,7 +5,7 @@ SELECT unit_id, unit_code
 FROM blood_units
 WHERE status = 'AVAILABLE' AND blood_group = 'O-'
 FOR UPDATE SKIP LOCKED;
-UPDATE blood_units SET status = 'RESERVED' WHERE unit_id = 1;
+UPDATE blood_units SET status = 'RESERVED';
 -- COMMIT; or ROLLBACK;
 
 -- Normal fulfillment transaction:
