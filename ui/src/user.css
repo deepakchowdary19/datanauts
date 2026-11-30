@@ -16,7 +16,8 @@
 .user-portal button:disabled { opacity: .6; cursor: wait; }
 .result-section { margin-top: 30px; border-top: 1px solid #e3ece7; padding-top: 22px; }
 .result-section h3 span { color: #71807c; margin-left: 5px; }
-.result { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 16px 0; border-top: 1px solid #edf1ef; }
+.result { padding: 16px 0; border-top: 1px solid #edf1ef; }
+.result-summary { display: flex; gap: 14px; align-items: center; justify-content: space-between; }
 .result p { margin: 5px 0; color: #687775; font-size: 14px; }
 .result-type { color: #527066; font-size: 13px; font-weight: 700; }
 .result button { flex-shrink: 0; }
@@ -25,7 +26,7 @@
 .portal-actions { display: flex; gap: 10px; }
 .portal-actions .secondary { background: #e2ebe6; color: #385d50; }
 @media (max-width: 800px) { .portal-layout { grid-template-columns: 1fr; } .management-link { display: inline-block; margin-top: 16px; } }
-@media (max-width: 560px) { .result { align-items: flex-start; flex-direction: column; } .user-portal .card { padding: 20px; } }
+@media (max-width: 560px) { .result-summary { align-items: flex-start; flex-direction: column; } .user-portal .card { padding: 20px; } }
 .user-portal .my-requests { margin-top: 2px; }
 .my-requests-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .my-requests-heading p { margin-bottom: 0; }
