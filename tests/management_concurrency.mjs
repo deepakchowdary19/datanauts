@@ -14,14 +14,14 @@ try {
   const donation = await one("INSERT INTO donations(donor_id,hospital_id) VALUES($1,$2) RETURNING donation_id", [donor.donor_id, hospital.hospital_id]);
   const unit = await one("INSERT INTO blood_units(donation_id,hospital_id,unit_code,blood_group,collection_date,expiry_date) VALUES($1,$2,$3,'O-',CURRENT_DATE-1,CURRENT_DATE+7) RETURNING unit_id", [donation.donation_id, hospital.hospital_id, `CONC-${suffix}`]);
   const request = await one("SELECT reserve_user_blood('inventory',$1,'A+','Concurrency Patient','555') AS id", [unit.unit_id]);
-  const attempts = await Promise.allSettled([1, 2].map(() => pool.query("SELECT complete_portal_blood_request($1,'1990-01-01',450)", [request.id])));
+  const attempts = await Promise.allSettled([1, 2].map(() => pool.query("SELECT fulfill_portal_request($1)", [request.id])));
   assert.equal(attempts.filter(x => x.status === 'fulfilled').length, 1);
   assert.equal(attempts.filter(x => x.status === 'rejected').length, 1);
-  assert.equal(Number((await one('SELECT COUNT(*) AS n FROM transfusions WHERE unit_id=$1', [unit.unit_id])).n), 1);
+  assert.equal(Number((await one("SELECT COUNT(*) AS n FROM user_request_units WHERE unit_id=$1 AND state='ISSUED'", [unit.unit_id])).n), 1);
   const offer = await one("INSERT INTO donation_requests(donor_name,phone,blood_group,hospital_id) VALUES('Concurrency Donor','555','O-',$1) RETURNING donation_request_id", [hospital.hospital_id]);
   const donations = await Promise.allSettled([1, 2].map(() => pool.query("SELECT complete_portal_donation($1,'1990-01-01',CURRENT_DATE+7,TRUE)", [offer.donation_request_id])));
   assert.equal(donations.filter(x => x.status === 'fulfilled').length, 1);
   assert.equal(donations.filter(x => x.status === 'rejected').length, 1);
   assert.equal(Number((await one('SELECT COUNT(*) AS n FROM blood_units WHERE unit_code=$1', [`PORTAL-DONATION-${offer.donation_request_id}`])).n), 1);
-  console.log('PASS: concurrent blood and donation completion each produce exactly one record.');
+  console.log('PASS: concurrent blood and donation completion each produce exactly one issue or donation.');
 } finally { await pool.end(); }

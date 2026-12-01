@@ -117,7 +117,7 @@ app.get('/api/user/availability', asyncRoute(async (req, res) => {
     if (!req.query.lat || !req.query.lon || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
       return res.status(400).json({ error: 'Provide a valid location.' });
   }
-  const { rows } = await pool.query('SELECT * FROM find_nearby_blood($1, $2, $3)',
+  const { rows } = await pool.query('SELECT * FROM find_nearby_blood_options($1, $2, $3)',
     [bloodGroup, lat, lon]);
   res.json(rows);
 }));
@@ -136,7 +136,8 @@ app.get('/api/user/my-requests', clientToken, asyncRoute(async (req, res) => {
     SELECT 'blood' AS request_type, ur.user_request_id AS request_id, ur.status,
            ur.recipient_group AS blood_group, ur.created_at, to_char(ur.visit_date, 'YYYY-MM-DD') AS visit_date,
            h.hospital_name, h.address, h.city, h.state,
-           CASE WHEN ur.unit_id IS NOT NULL THEN 'inventory' ELSE 'donor' END AS source_type, pm.attention
+           CASE WHEN ur.unit_id IS NOT NULL THEN 'inventory' ELSE 'donor' END AS source_type, pm.attention,
+           ur.quantity_requested, ur.appointment_at, ur.doctor_name
     FROM user_blood_requests ur
     JOIN portal_blood_management pm ON pm.user_request_id = ur.user_request_id
     LEFT JOIN blood_units bu ON bu.unit_id = ur.unit_id
@@ -145,7 +146,7 @@ app.get('/api/user/my-requests', clientToken, asyncRoute(async (req, res) => {
     WHERE ur.client_token = $1::uuid
     UNION ALL
     SELECT 'donation', dr.donation_request_id, dr.status, dr.blood_group, dr.created_at,
-           to_char(dr.visit_date, 'YYYY-MM-DD'), h.hospital_name, h.address, h.city, h.state, NULL, NULL
+           to_char(dr.visit_date, 'YYYY-MM-DD'), h.hospital_name, h.address, h.city, h.state, NULL, NULL, 1, dr.appointment_at, dr.doctor_name
     FROM donation_requests dr JOIN hospitals h ON h.hospital_id = dr.hospital_id
     WHERE dr.client_token = $1::uuid
     ORDER BY created_at DESC, request_id DESC`, [req.clientToken]);
@@ -163,13 +164,105 @@ app.post('/api/user/donation-requests', clientToken, asyncRoute(async (req, res)
 }));
 
 app.post('/api/user/blood-requests', clientToken, asyncRoute(async (req, res) => {
-  const { name, phone, bloodGroup, sourceType, sourceId } = req.body;
+  const { name, phone, bloodGroup, sourceType, sourceId, quantity } = req.body;
   if (typeof name !== 'string' || !name.trim() || typeof phone !== 'string' || !phone.trim() ||
-      !bloodGroups.has(bloodGroup) || !['inventory', 'donor'].includes(sourceType) || !Number.isSafeInteger(sourceId) || sourceId < 1)
+      !bloodGroups.has(bloodGroup) || !['inventory', 'donor'].includes(sourceType) || !Number.isSafeInteger(sourceId) || sourceId < 1 || !Number.isSafeInteger(quantity) || quantity < 1)
     return res.status(400).json({ error: 'Name, phone, blood group, and a valid option are required.' });
-  const { rows } = await pool.query('SELECT reserve_user_blood_owned($1, $2, $3, $4, $5, $6::uuid) AS request_id',
-    [sourceType, sourceId, bloodGroup, name.trim(), phone.trim(), req.clientToken]);
+  const { rows } = await pool.query('SELECT reserve_portal_quantity($1, $2, $3, $4, $5, $6::uuid, $7) AS request_id',
+    [sourceType, sourceId, bloodGroup, name.trim(), phone.trim(), req.clientToken, quantity]);
   res.status(201).json({ requestId: rows[0].request_id, status: 'PENDING' });
+}));
+
+function hospitalFilter(req, res, next) {
+  const raw = req.query.hospitalId;
+  if (raw === undefined || raw === '') { req.hospitalFilter = null; return next(); }
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid hospital.' });
+  req.hospitalFilter = id; next();
+}
+
+app.get('/api/management/hospitals', asyncRoute(async (_req, res) => {
+  const { rows } = await pool.query(`SELECT h.hospital_id, h.hospital_name, h.city, h.state, h.address,
+    COALESCE(s.available_units,0)::int AS available_units, COALESCE(s.reserved_units,0)::int AS reserved_units,
+    COALESCE(s.expiring_soon,0)::int AS expiring_soon
+    FROM hospitals h LEFT JOIN (SELECT hospital_id,
+      COUNT(*) FILTER (WHERE status='AVAILABLE' AND expiry_date>=CURRENT_DATE) AS available_units,
+      COUNT(*) FILTER (WHERE status='RESERVED' AND expiry_date>=CURRENT_DATE) AS reserved_units,
+      COUNT(*) FILTER (WHERE status IN ('AVAILABLE','RESERVED') AND expiry_date BETWEEN CURRENT_DATE AND CURRENT_DATE+7) AS expiring_soon
+      FROM blood_units GROUP BY hospital_id) s ON s.hospital_id=h.hospital_id ORDER BY h.hospital_name`);
+  res.json(rows);
+}));
+
+app.get('/api/management/hospitals/:id/inventory', asyncRoute(async (req, res) => {
+  const id=Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error:'Invalid hospital.' });
+  const { rows } = await pool.query(`SELECT bu.unit_id, bu.unit_code, bu.blood_group, bu.component_type,
+    bu.status, bu.collection_date, bu.expiry_date, d.screening_status
+    FROM blood_units bu JOIN donations d ON d.donation_id=bu.donation_id
+    WHERE bu.hospital_id=$1 ORDER BY
+      CASE WHEN bu.status='AVAILABLE' AND bu.expiry_date>=CURRENT_DATE THEN 0
+           WHEN bu.status='RESERVED' AND bu.expiry_date>=CURRENT_DATE THEN 1 ELSE 2 END,
+      bu.expiry_date, bu.unit_id`, [id]);
+  res.json(rows);
+}));
+
+app.get('/api/management/appointments', hospitalFilter, asyncRoute(async (req,res) => {
+  const { rows } = await pool.query(`SELECT * FROM (
+    SELECT 'blood' AS request_type, r.user_request_id AS request_id, r.requester_name AS person,
+      r.recipient_group AS blood_group, r.quantity_requested, r.hospital_id, h.hospital_name,
+      r.appointment_at, r.doctor_name, r.status
+    FROM user_blood_requests r JOIN hospitals h ON h.hospital_id=r.hospital_id WHERE r.status='PENDING'
+    UNION ALL
+    SELECT 'donation', d.donation_request_id, d.donor_name, d.blood_group, 1, d.hospital_id,
+      h.hospital_name, d.appointment_at, d.doctor_name, d.status
+    FROM donation_requests d JOIN hospitals h ON h.hospital_id=d.hospital_id WHERE d.status='PENDING'
+  ) a WHERE ($1::bigint IS NULL OR a.hospital_id=$1)
+    ORDER BY a.appointment_at ASC NULLS LAST, a.hospital_name, a.request_id`, [req.hospitalFilter]);
+  res.json(rows);
+}));
+
+app.get('/api/reports/low-stock', hospitalFilter, asyncRoute(async (req,res) => {
+  const threshold = req.query.threshold === undefined ? 3 : Number(req.query.threshold);
+  if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > 1000)
+    return res.status(400).json({error:'Threshold must be between 1 and 1000.'});
+  const {rows}=await pool.query(`SELECT * FROM hospital_stock_report
+    WHERE ($1::bigint IS NULL OR hospital_id=$1) AND available_units < $2
+    ORDER BY available_units, hospital_name, blood_group`, [req.hospitalFilter,threshold]);
+  res.json(rows);
+}));
+
+app.get('/api/reports/analytics', hospitalFilter, asyncRoute(async (req,res) => {
+  const {rows}=await pool.query(`WITH monthly AS (
+    SELECT month, SUM(units_received)::int AS units_received, SUM(units_issued)::int AS units_issued,
+      SUM(blood_requests)::int AS blood_requests, SUM(donation_requests)::int AS donation_requests
+    FROM hospital_monthly_activity WHERE ($1::bigint IS NULL OR hospital_id=$1) GROUP BY month
+  ) SELECT *, LAG(units_received) OVER(ORDER BY month) AS previous_received,
+    LAG(units_issued) OVER(ORDER BY month) AS previous_issued FROM monthly ORDER BY month DESC`, [req.hospitalFilter]);
+  res.json(rows);
+}));
+
+app.get('/api/reports/donors', hospitalFilter, asyncRoute(async (req,res) => {
+  const [leaders, trend, upcoming]=await Promise.all([
+    pool.query(`SELECT * FROM donor_contribution_report WHERE ($1::bigint IS NULL OR hospital_id=$1)
+      ORDER BY donations DESC, units DESC, donor_id`,[req.hospitalFilter]),
+    pool.query(`SELECT h.hospital_name, date_trunc('month',d.donation_date)::date AS month, COUNT(*)::int AS donations
+      FROM donations d JOIN hospitals h ON h.hospital_id=d.hospital_id
+      WHERE ($1::bigint IS NULL OR d.hospital_id=$1) GROUP BY h.hospital_name,date_trunc('month',d.donation_date)::date
+      ORDER BY month DESC,h.hospital_name LIMIT 36`,[req.hospitalFilter]),
+    pool.query(`SELECT d.donor_name, d.blood_group, d.appointment_at, d.doctor_name, h.hospital_name
+      FROM donation_requests d JOIN hospitals h ON h.hospital_id=d.hospital_id
+      WHERE d.status='PENDING' AND ($1::bigint IS NULL OR d.hospital_id=$1)
+      ORDER BY d.appointment_at NULLS LAST,d.created_at DESC`,[req.hospitalFilter])
+  ]); res.json({leaders:leaders.rows,trend:trend.rows,upcoming:upcoming.rows});
+}));
+
+app.get('/api/reports/fulfillment', hospitalFilter, asyncRoute(async (req,res) => {
+  const [summary, waiting]=await Promise.all([
+    pool.query(`SELECT * FROM hospital_fulfillment_report WHERE ($1::bigint IS NULL OR hospital_id=$1) ORDER BY hospital_name`,[req.hospitalFilter]),
+    pool.query(`SELECT *, ROUND((EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP-created_at))/3600)::numeric,1) AS hours_waiting
+      FROM portal_blood_management WHERE status='PENDING' AND ($1::bigint IS NULL OR hospital_id=$1)
+      ORDER BY created_at`,[req.hospitalFilter])
+  ]); res.json({summary:summary.rows,waiting:waiting.rows});
 }));
 
 // All state-changing management operations run as atomic PostgreSQL functions.
@@ -177,7 +270,7 @@ app.get('/api/management/requests', asyncRoute(async (_req, res) => {
   const [blood, donations] = await Promise.all([
     pool.query(`SELECT * FROM portal_blood_management ORDER BY (status = 'PENDING') DESC, created_at DESC, user_request_id DESC`),
     pool.query(`SELECT dr.donation_request_id, dr.donor_name, dr.phone, dr.blood_group, dr.status,
-      dr.created_at, h.hospital_name,
+      dr.created_at, dr.appointment_at, dr.doctor_name, h.hospital_id, h.hospital_name,
       EXISTS (SELECT 1 FROM user_blood_requests ur WHERE ur.donation_request_id = dr.donation_request_id
         AND ur.status = 'PENDING') AS claimed
       FROM donation_requests dr JOIN hospitals h ON h.hospital_id = dr.hospital_id
@@ -208,9 +301,12 @@ app.post('/api/management/:type/:id/:action', asyncRoute(async (req, res) => {
     if (!dateOfBirth || !expiryDate || screened !== true) return res.status(400).json({ error: 'Date of birth, expiry date and screening confirmation are required.' });
     query = 'SELECT complete_portal_donation($1, $2::date, $3::date, $4)'; params = [id, dateOfBirth, expiryDate, screened];
   } else if (type === 'blood' && action === 'complete') {
-    const { dateOfBirth, volume } = req.body;
-    if (!dateOfBirth || !Number.isSafeInteger(volume) || volume < 1) return res.status(400).json({ error: 'Date of birth and positive volume are required.' });
-    query = 'SELECT complete_portal_blood_request($1, $2::date, $3)'; params = [id, dateOfBirth, volume];
+    query = 'SELECT fulfill_portal_request($1)'; params = [id];
+  } else if (action === 'schedule' && ['blood','donations'].includes(type)) {
+    const { appointmentAt, doctorName } = req.body;
+    if (typeof appointmentAt !== 'string' || Number.isNaN(Date.parse(appointmentAt)) || typeof doctorName !== 'string' || !doctorName.trim())
+      return res.status(400).json({ error: 'Appointment time and doctor are required.' });
+    query = 'SELECT schedule_portal_appointment($1, $2, $3::timestamptz, $4)'; params = [type, id, appointmentAt, doctorName];
   } else if (type === 'blood' && action === 'replace') {
     const { unitId } = req.body;
     if (!Number.isSafeInteger(unitId) || unitId < 1) return res.status(400).json({ error: 'Select a replacement unit.' });

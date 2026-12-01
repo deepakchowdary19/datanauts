@@ -27,11 +27,12 @@ BEGIN
   -- Inventory request completion and duplicate completion.
   r := reserve_user_blood('inventory',u1,'A+','Fixture patient','555');
   IF (SELECT status FROM portal_blood_management WHERE user_request_id=r) <> 'PENDING' THEN RAISE EXCEPTION 'Pending request not visible'; END IF;
-  tr := complete_portal_blood_request(r,'1990-01-01',450);
+  tr := fulfill_portal_request(r);
   IF (SELECT status FROM user_blood_requests WHERE user_request_id=r) <> 'DONE'
     OR (SELECT status FROM blood_units WHERE unit_id=u1) <> 'USED'
-    OR (SELECT count(*) FROM transfusions WHERE unit_id=u1) <> 1 THEN RAISE EXCEPTION 'Inventory completion failed'; END IF;
-  BEGIN PERFORM complete_portal_blood_request(r,'1990-01-01',450); RAISE EXCEPTION 'Duplicate completion incorrectly succeeded';
+    OR (SELECT count(*) FROM user_request_units WHERE unit_id=u1 AND state='ISSUED') <> 1
+    OR (SELECT count(*) FROM transfusions WHERE unit_id=u1) <> 0 THEN RAISE EXCEPTION 'Inventory completion failed'; END IF;
+  BEGIN PERFORM fulfill_portal_request(r); RAISE EXCEPTION 'Duplicate completion incorrectly succeeded';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Duplicate completion incorrectly succeeded' THEN RAISE; END IF; END;
 
   -- Cancel returns a reserved unit to inventory.
@@ -43,7 +44,7 @@ BEGIN
   -- Compatibility is rechecked at fulfillment, even if inventory data changed later.
   r5 := reserve_user_blood('inventory',u2,'A+','Compatibility patient','555');
   UPDATE blood_units SET blood_group='B+' WHERE unit_id=u2;
-  BEGIN PERFORM complete_portal_blood_request(r5,'1990-01-01',450); RAISE EXCEPTION 'Incompatible transfusion incorrectly completed';
+  BEGIN PERFORM fulfill_portal_request(r5); RAISE EXCEPTION 'Incompatible transfusion incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Incompatible transfusion incorrectly completed' THEN RAISE; END IF; END;
   IF (SELECT status FROM user_blood_requests WHERE user_request_id=r5) <> 'PENDING' THEN RAISE EXCEPTION 'Incompatible completion changed request'; END IF;
   UPDATE blood_units SET blood_group='O-' WHERE unit_id=u2;
@@ -52,13 +53,13 @@ BEGIN
   -- Donor offer must be collected and screened before recipient completion.
   INSERT INTO donation_requests(donor_name,phone,blood_group,hospital_id) VALUES('Fixture donor','555','O-',h) RETURNING donation_request_id INTO dr;
   r3 := reserve_user_blood('donor',dr,'A+','Donor recipient','555');
-  BEGIN PERFORM complete_portal_blood_request(r3,'1990-01-01',450); RAISE EXCEPTION 'Uncollected donor offer incorrectly completed';
+  BEGIN PERFORM fulfill_portal_request(r3); RAISE EXCEPTION 'Uncollected donor offer incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Uncollected donor offer incorrectly completed' THEN RAISE; END IF; END;
   BEGIN PERFORM complete_portal_donation(dr,'1990-01-01',CURRENT_DATE+10,FALSE); RAISE EXCEPTION 'Unscreened donation incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Unscreened donation incorrectly completed' THEN RAISE; END IF; END;
   unit := complete_portal_donation(dr,'1990-01-01',CURRENT_DATE+10,TRUE);
   IF (SELECT status FROM blood_units WHERE unit_id=unit) <> 'RESERVED' THEN RAISE EXCEPTION 'Donor unit not reserved'; END IF;
-  PERFORM complete_portal_blood_request(r3,'1990-01-01',450);
+  PERFORM fulfill_portal_request(r3);
   IF (SELECT status FROM user_blood_requests WHERE user_request_id=r3) <> 'DONE' THEN RAISE EXCEPTION 'Donor-backed fulfillment failed'; END IF;
   BEGIN PERFORM complete_portal_donation(dr,'1990-01-01',CURRENT_DATE+10,TRUE); RAISE EXCEPTION 'Duplicate donation incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Duplicate donation incorrectly completed' THEN RAISE; END IF; END;
@@ -79,11 +80,11 @@ BEGIN
     THEN RAISE EXCEPTION 'Replacement failed'; END IF;
   -- An expired reserved unit cannot be used, even before expiry maintenance runs.
   UPDATE blood_units SET collection_date=CURRENT_DATE-3, expiry_date=CURRENT_DATE-1 WHERE unit_id=u3;
-  BEGIN PERFORM complete_portal_blood_request(r4,'1990-01-01',450); RAISE EXCEPTION 'Expired unit incorrectly completed';
+  BEGIN PERFORM fulfill_portal_request(r4); RAISE EXCEPTION 'Expired unit incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Expired unit incorrectly completed' THEN RAISE; END IF; END;
   IF (SELECT attention FROM portal_blood_management WHERE user_request_id=r4) IS NULL THEN RAISE EXCEPTION 'Expired unit was not flagged'; END IF;
   PERFORM replace_portal_blood_unit(r4,u4);
-  PERFORM complete_portal_blood_request(r4,'1990-01-01',450);
+  PERFORM fulfill_portal_request(r4);
 
   -- Demonstrate rollback: none of a completed donation survives an exception.
   INSERT INTO donation_requests(donor_name,phone,blood_group,hospital_id) VALUES('Rollback donor','555','O-',h) RETURNING donation_request_id INTO dr3;
