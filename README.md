@@ -89,9 +89,12 @@ docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < da
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/10_management.sql
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/11_multi_unit_appointments.sql
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/12_management_reports.sql
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/13_large_sample_data.sql
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/14_appointment_capacity.sql
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/15_low_stock_demo.sql
 ```
 
-New database volumes run these scripts automatically. For a database already upgraded through 10, apply only 11 and 12; do not rerun earlier scripts after upgrading because older routine definitions can replace newer ones. Rebuild the API and UI with `docker compose up --build`. Do not delete your database volume to apply migrations.
+New database volumes run these scripts automatically. For a database already upgraded through 10, apply 11 through 15; do not rerun earlier scripts after upgrading because older routine definitions can replace newer ones. Rebuild the API and UI with `docker compose up --build`. Do not delete your database volume to apply migrations.
 
 The database function `find_nearby_blood(recipient_group, latitude, longitude)` finds compatible options, calculates straight-line distance, and sorts results in PostgreSQL.
 
@@ -132,3 +135,36 @@ The seed is repeatable and does not reset existing records. To validate sample c
 ```bash
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < tests/large_sample_data_check.sql
 ```
+
+
+### Donation appointments and fulfillment
+
+The `/user` donation form lists available hourly appointments over the next 14 days, with less busy days first. Each sample hospital defaults to eight bookings per day, one per hour between 9:00 AM and 5:00 PM in `America/Los_Angeles`. `hospital_donation_settings` stores the daily limit, opening hour, closing hour, and IANA time zone; the limit cannot exceed the number of hourly slots. Change settings in PostgreSQL for a hospital if needed. Existing appointments are preserved. Legacy pending donations without appointments must be scheduled by management before completion.
+
+The booking trigger takes a hospital-scoped transaction advisory lock, verifies that the selected future slot is free and that the daily limit has not been reached, then inserts the donation request. Cancellation makes a slot available again. This distributes the offered slots but does not forecast demand or guarantee that units will be used before expiry.
+
+Blood units are reserved immediately on request. When staff schedule a blood appointment, PostgreSQL selects the earliest-expiring compatible units that remain valid through the appointment date; if the full quantity cannot be secured, the schedule and reservation changes roll back. A donor-backed request retains its selected donor. Blood and donation fulfillment require a scheduled appointment, but do not require the appointment time to have arrived.
+
+For an existing database migrated through 13, apply the new migration without resetting data, then rebuild the API and UI:
+
+```bash
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/14_appointment_capacity.sql
+docker compose up -d --build api ui
+```
+
+New volumes run the migration automatically. With a disposable database and matching test API, use the `PORTAL_TEST_DATABASE_URL` and `PORTAL_TEST_API_URL` variables documented above to run `node tests/donation_appointments.mjs`, `node tests/appointment_allocation.mjs`, and `node tests/portal_multi_unit.mjs`. These tests create fixtures and must not run against a database containing real data.
+
+### Low-stock demonstration
+
+`database/15_low_stock_demo.sql` makes a few hospital and blood-group combinations low on stock by changing unallocated synthetic `SCALE-A` units into consistently dated expired examples. The script does not change reserved, previously requested or non-demo units. A fresh database runs it automatically; the later inventory seed adds available units so these groups show below the default threshold of three. Existing databases can apply it with:
+
+```bash
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d blood_bank < database/15_low_stock_demo.sql
+```
+
+Actual stock may change as requests are made or completed, so the Low stock report always reflects current inventory rather than fixed numbers.
+
+
+### Run the automated test suite
+
+With Docker running, execute `./tests/run_tests.sh` from the project directory. It creates its own PostgreSQL database and API containers, runs the SQL and concurrency tests, and removes those temporary resources. The app's existing database is not used. See `docs/TEST_CASES.md` for scenarios and `tests/TEST_RESULTS.md` for the recorded run.

@@ -1,4 +1,4 @@
--- Run against a disposable database with migrations through 10_management.sql.
+-- Run against a disposable database with migrations through 14_appointment_capacity.sql.
 -- All fixture changes are rolled back at the end.
 \set ON_ERROR_STOP on
 BEGIN;
@@ -27,6 +27,7 @@ BEGIN
   -- Inventory request completion and duplicate completion.
   r := reserve_user_blood('inventory',u1,'A+','Fixture patient','555');
   IF (SELECT status FROM portal_blood_management WHERE user_request_id=r) <> 'PENDING' THEN RAISE EXCEPTION 'Pending request not visible'; END IF;
+  UPDATE user_blood_requests SET appointment_at=CURRENT_TIMESTAMP,doctor_name='Test doctor' WHERE user_request_id=r;
   tr := fulfill_portal_request(r);
   IF (SELECT status FROM user_blood_requests WHERE user_request_id=r) <> 'DONE'
     OR (SELECT status FROM blood_units WHERE unit_id=u1) <> 'USED'
@@ -43,6 +44,7 @@ BEGIN
 
   -- Compatibility is rechecked at fulfillment, even if inventory data changed later.
   r5 := reserve_user_blood('inventory',u2,'A+','Compatibility patient','555');
+  UPDATE user_blood_requests SET appointment_at=CURRENT_TIMESTAMP,doctor_name='Test doctor' WHERE user_request_id=r5;
   UPDATE blood_units SET blood_group='B+' WHERE unit_id=u2;
   BEGIN PERFORM fulfill_portal_request(r5); RAISE EXCEPTION 'Incompatible transfusion incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Incompatible transfusion incorrectly completed' THEN RAISE; END IF; END;
@@ -52,7 +54,9 @@ BEGIN
 
   -- Donor offer must be collected and screened before recipient completion.
   INSERT INTO donation_requests(donor_name,phone,blood_group,hospital_id) VALUES('Fixture donor','555','O-',h) RETURNING donation_request_id INTO dr;
+  PERFORM schedule_portal_appointment('donations',dr,(SELECT appointment_at FROM available_donation_slots(h) LIMIT 1),'Test doctor');
   r3 := reserve_user_blood('donor',dr,'A+','Donor recipient','555');
+  UPDATE user_blood_requests SET appointment_at=CURRENT_TIMESTAMP,doctor_name='Test doctor' WHERE user_request_id=r3;
   BEGIN PERFORM fulfill_portal_request(r3); RAISE EXCEPTION 'Uncollected donor offer incorrectly completed';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM = 'Uncollected donor offer incorrectly completed' THEN RAISE; END IF; END;
   BEGIN PERFORM complete_portal_donation(dr,'1990-01-01',CURRENT_DATE+10,FALSE); RAISE EXCEPTION 'Unscreened donation incorrectly completed';
@@ -78,6 +82,7 @@ BEGIN
   PERFORM replace_portal_blood_unit(r4,u3);
   IF (SELECT status FROM blood_units WHERE unit_id=u3) <> 'RESERVED' OR (SELECT attention FROM portal_blood_management WHERE user_request_id=r4) IS NOT NULL
     THEN RAISE EXCEPTION 'Replacement failed'; END IF;
+  UPDATE user_blood_requests SET appointment_at=CURRENT_TIMESTAMP,doctor_name='Test doctor' WHERE user_request_id=r4;
   -- An expired reserved unit cannot be used, even before expiry maintenance runs.
   UPDATE blood_units SET collection_date=CURRENT_DATE-3, expiry_date=CURRENT_DATE-1 WHERE unit_id=u3;
   BEGIN PERFORM fulfill_portal_request(r4); RAISE EXCEPTION 'Expired unit incorrectly completed';
@@ -88,6 +93,7 @@ BEGIN
 
   -- Demonstrate rollback: none of a completed donation survives an exception.
   INSERT INTO donation_requests(donor_name,phone,blood_group,hospital_id) VALUES('Rollback donor','555','O-',h) RETURNING donation_request_id INTO dr3;
+  PERFORM schedule_portal_appointment('donations',dr3,(SELECT appointment_at FROM available_donation_slots(h) LIMIT 1),'Test doctor');
   BEGIN PERFORM complete_portal_donation(dr3,'1990-01-01',CURRENT_DATE+10,TRUE); RAISE EXCEPTION 'test rollback';
   EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'test rollback' THEN RAISE; END IF; END;
   IF (SELECT status FROM donation_requests WHERE donation_request_id=dr3) <> 'PENDING'

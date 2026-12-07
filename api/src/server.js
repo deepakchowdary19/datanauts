@@ -137,30 +137,40 @@ app.get('/api/user/my-requests', clientToken, asyncRoute(async (req, res) => {
            ur.recipient_group AS blood_group, ur.created_at, to_char(ur.visit_date, 'YYYY-MM-DD') AS visit_date,
            h.hospital_name, h.address, h.city, h.state,
            CASE WHEN ur.unit_id IS NOT NULL THEN 'inventory' ELSE 'donor' END AS source_type, pm.attention,
-           ur.quantity_requested, ur.appointment_at, ur.doctor_name
+           ur.quantity_requested, ur.appointment_at, ur.doctor_name, COALESCE(hds.time_zone, 'America/Los_Angeles') AS hospital_time_zone
     FROM user_blood_requests ur
     JOIN portal_blood_management pm ON pm.user_request_id = ur.user_request_id
     LEFT JOIN blood_units bu ON bu.unit_id = ur.unit_id
     LEFT JOIN donation_requests dr ON dr.donation_request_id = ur.donation_request_id
     JOIN hospitals h ON h.hospital_id = COALESCE(bu.hospital_id, dr.hospital_id)
+    LEFT JOIN hospital_donation_settings hds ON hds.hospital_id = h.hospital_id
     WHERE ur.client_token = $1::uuid
     UNION ALL
     SELECT 'donation', dr.donation_request_id, dr.status, dr.blood_group, dr.created_at,
-           to_char(dr.visit_date, 'YYYY-MM-DD'), h.hospital_name, h.address, h.city, h.state, NULL, NULL, 1, dr.appointment_at, dr.doctor_name
+           to_char(dr.visit_date, 'YYYY-MM-DD'), h.hospital_name, h.address, h.city, h.state, NULL, NULL, 1, dr.appointment_at, dr.doctor_name, COALESCE(hds.time_zone, 'America/Los_Angeles')
     FROM donation_requests dr JOIN hospitals h ON h.hospital_id = dr.hospital_id
+    LEFT JOIN hospital_donation_settings hds ON hds.hospital_id = h.hospital_id
     WHERE dr.client_token = $1::uuid
     ORDER BY created_at DESC, request_id DESC`, [req.clientToken]);
   res.json(rows);
 }));
 
+app.get('/api/user/hospitals/:id/donation-slots', asyncRoute(async (req, res) => {
+  const hospitalId = Number(req.params.id);
+  if (!Number.isSafeInteger(hospitalId) || hospitalId < 1) return res.status(400).json({ error: 'Invalid hospital.' });
+  const { rows } = await pool.query('SELECT * FROM available_donation_slots($1)', [hospitalId]);
+  res.json(rows);
+}));
+
 app.post('/api/user/donation-requests', clientToken, asyncRoute(async (req, res) => {
-  const { name, phone, bloodGroup, hospitalId } = req.body;
+  const { name, phone, bloodGroup, hospitalId, appointmentAt } = req.body;
   if (typeof name !== 'string' || !name.trim() || typeof phone !== 'string' || !phone.trim() ||
-      !bloodGroups.has(bloodGroup) || !Number.isSafeInteger(hospitalId) || hospitalId < 1)
-    return res.status(400).json({ error: 'Name, phone, blood group, and hospital are required.' });
-  const { rows } = await pool.query(`INSERT INTO donation_requests (donor_name, phone, blood_group, hospital_id, client_token)
-    VALUES ($1, $2, $3, $4, $5) RETURNING donation_request_id, status`, [name.trim(), phone.trim(), bloodGroup, hospitalId, req.clientToken]);
-  res.status(201).json(rows[0]);
+      !bloodGroups.has(bloodGroup) || !Number.isSafeInteger(hospitalId) || hospitalId < 1 ||
+      typeof appointmentAt !== 'string' || Number.isNaN(Date.parse(appointmentAt)))
+    return res.status(400).json({ error: 'Name, phone, blood group, hospital and an appointment are required.' });
+  const { rows } = await pool.query('SELECT book_donation_appointment($1,$2,$3,$4,$5::uuid,$6::timestamptz) AS donation_request_id',
+    [name, phone, bloodGroup, hospitalId, req.clientToken, appointmentAt]);
+  res.status(201).json({ ...rows[0], status: 'PENDING' });
 }));
 
 app.post('/api/user/blood-requests', clientToken, asyncRoute(async (req, res) => {
@@ -287,7 +297,8 @@ app.get('/api/management/requests/:id/replacements', asyncRoute(async (req, res)
     JOIN compatibility_rules cr ON cr.donor_blood_group = bu.blood_group
       AND cr.recipient_blood_group = r.recipient_group AND cr.component_type = bu.component_type AND cr.is_compatible
     WHERE r.user_request_id = $1 AND r.status = 'PENDING' AND bu.status = 'AVAILABLE'
-      AND bu.expiry_date >= CURRENT_DATE ORDER BY bu.expiry_date, bu.unit_id`, [id]);
+      AND bu.expiry_date >= GREATEST(CURRENT_DATE, COALESCE((r.appointment_at AT TIME ZONE COALESCE((SELECT time_zone FROM hospital_donation_settings WHERE hospital_id=r.hospital_id), 'America/Los_Angeles'))::date, CURRENT_DATE))
+    ORDER BY bu.expiry_date, bu.unit_id`, [id]);
   res.json(rows);
 }));
 

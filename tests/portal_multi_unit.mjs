@@ -24,7 +24,9 @@ try {
  const winner=attempts.findIndex(x=>x.status===201), id=attempts[winner].body.requestId, token=winner===0?user1:user2;
  assert.equal((await one('SELECT count(*)::int AS n FROM user_request_units WHERE user_request_id=$1 AND state=\'RESERVED\'',[id])).n,2);
  assert.equal((await one("SELECT count(*)::int AS n FROM blood_units WHERE hospital_id=$1 AND status='AVAILABLE'",[h])).n,1);
- let result=await api(`/management/blood/${id}/schedule`,{appointmentAt:'2030-01-02T18:00:00.000Z',doctorName:'Dr Test'}); assert.equal(result.status,200);
+ let result=await api(`/management/blood/${id}/complete`,{}); assert.equal(result.status,409);
+ const appointment=(await one("SELECT (((CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles')::date+1)+time '10:00') AT TIME ZONE 'America/Los_Angeles' AS t")).t.toISOString();
+ result=await api(`/management/blood/${id}/schedule`,{appointmentAt:appointment,doctorName:'Dr Test'}); assert.equal(result.status,200);
  result=await api('/user/my-requests',null,token); assert.equal(Number(result.body[0].quantity_requested),2); assert.equal(result.body[0].doctor_name,'Dr Test');
  result=await api(`/management/blood/${id}/complete`,{}); assert.equal(result.status,200);
  assert.equal((await one("SELECT count(*)::int AS n FROM user_request_units WHERE user_request_id=$1 AND state='ISSUED' AND issued_at IS NOT NULL",[id])).n,2);
@@ -32,13 +34,15 @@ try {
  result=await api(`/management/blood/${id}/complete`,{}); assert.equal(result.status,409);
  result=await api(`/reports/analytics?hospitalId=${h}`); assert.equal(result.status,200); assert.equal(result.body.reduce((n,r)=>n+r.units_issued,0),2);
  result=await api(`/reports/low-stock?hospitalId=${h}&threshold=1`); assert.ok(result.body.some(x=>x.blood_group==='AB+' && x.available_units===0));
- const offer=await api('/user/donation-requests',{name:'Test donor',phone:'555',bloodGroup:'O-',hospitalId:h});
+ const slots=await api(`/user/hospitals/${h}/donation-slots`); assert.equal(slots.status,200);
+ const offer=await api('/user/donation-requests',{name:'Test donor',phone:'555',bloodGroup:'O-',hospitalId:h,appointmentAt:slots.body[0].appointment_at}); assert.equal(offer.status,201);
  const offerId=Number(offer.body.donation_request_id),donorBody={...body,sourceType:'donor',sourceId:offerId};
  result=await api('/user/blood-requests',donorBody); assert.equal(result.status,409);
  result=await api('/user/blood-requests',{...donorBody,quantity:1}); assert.equal(result.status,201); const donorRequest=result.body.requestId;
  result=await api(`/management/blood/${donorRequest}/complete`,{}); assert.equal(result.status,409);
  const future=(await one("SELECT to_char(CURRENT_DATE+10,'YYYY-MM-DD') AS d")).d;
  result=await api(`/management/donations/${offerId}/complete`,{dateOfBirth:'1990-01-01',expiryDate:future,screened:true}); assert.equal(result.status,200);
+ result=await api(`/management/blood/${donorRequest}/schedule`,{appointmentAt:appointment,doctorName:'Dr Test'}); assert.equal(result.status,200);
  result=await api(`/management/blood/${donorRequest}/complete`,{}); assert.equal(result.status,200);
  // All-or-nothing insufficient quantity does not create requests or reserve a partial allocation.
  const countBefore=(await one('SELECT COUNT(*)::int AS n FROM user_blood_requests WHERE hospital_id=$1',[h])).n;
